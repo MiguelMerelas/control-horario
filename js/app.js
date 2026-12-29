@@ -2,7 +2,7 @@ import * as L from './logic.js';
 import * as DB from './db.js';
 import { zipBytes, xlsxBytes } from './export.js';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -41,18 +41,28 @@ const IC = {
   camara: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', 1.8),
   x: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
   rayo: svg('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>', 1.8),
+  casa: svg('<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-6h4v6"/>', 1.8),
+  viaje: svg('<path d="M5 17H3v-5l2-5a2 2 0 0 1 2-1h10a2 2 0 0 1 2 1l2 5v5h-2"/><path d="M3.5 12h17"/><circle cx="7.5" cy="17" r="2"/><circle cx="16.5" cy="17" r="2"/><path d="M9.5 17h5"/>', 1.8),
+  trabajo: svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z"/>', 1.8),
+  comida: svg('<path d="M4 3v6a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2V3"/><path d="M7.5 3v18"/><path d="M19 14V3a4.500 4.500 0 0 0-4 4.500V12a2 2 0 0 0 2 2zM19 14v7"/>', 1.8),
+  cambiar: svg('<path d="M4 8h15l-4-4M20 16H5l4 4"/>', 1.8),
+  fin: svg('<path d="M6 21V4h12l-3 4 3 4H6"/>', 1.8),
+  llegar: svg('<path d="M12 21s7-6.200 7-11.500a7 7 0 0 0-14 0C5 14.800 12 21 12 21z"/><circle cx="12" cy="9.500" r="2.500"/>', 1.8),
+  sol: svg('<circle cx="12" cy="12" r="4"/><path d="M12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400"/>', 1.8),
+  mas: svg('<path d="M12 5v14M5 12h14"/>', 1.8),
 };
 
 function toast(msg, accion) {
   document.getElementById('toast')?.remove();
   const el = document.createElement('div');
   el.id = 'toast';
+  if (accion?.clase) el.className = accion.clase;
   el.setAttribute('role', 'status');
   el.innerHTML = `<span>${esc(msg)}</span>${accion ? `<button>${esc(accion.label)}</button>` : ''}`;
   document.body.appendChild(el);
   if (accion) el.querySelector('button').onclick = () => { el.remove(); accion.fn(); };
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.remove(), accion ? 12000 : 2800);
+  toast.t = setTimeout(() => el.remove(), accion ? accion.ms || 12000 : 2800);
 }
 
 function descargar(blob, nombre) {
@@ -103,9 +113,18 @@ function guardar() {
   cola = cola.then(() => DB.escribir('estado', copia)).catch((e) => toast('No se pudo guardar: ' + e.message));
   return cola;
 }
+/** «Deshacer» solo vale para el último cambio: si haces otra cosa, desaparece. */
+const quitarDeshacer = () => document.querySelector('#toast.deshacer')?.remove();
 function commit() {
+  quitarDeshacer();
   guardar();
   render();
+}
+const copiaTramos = () => JSON.parse(JSON.stringify(S.tramos));
+/** Guarda, pinta y enseña un mensaje con «Deshacer», que deja los tramos como estaban en `antes`. */
+function commitDeshacer(msg, antes) {
+  commit();
+  toast(msg, { label: 'Deshacer', ms: 8000, clase: 'deshacer', fn: () => { S.tramos = antes; commit(); toast('Deshecho'); } });
 }
 
 const cache = new Map();
@@ -328,8 +347,13 @@ let pintado = null; // ruta que se ve ahora en pantalla
 
 function pintarRuta(y = 0) {
   if (document.getElementById('sheet')) return;
+  quitarDeshacer();
+  const { p, arg } = ruta();
+  const seccion = p === 'ajustes' && arg; // p. ej. #/ajustes/copia: abre solo ese apartado
+  if (seccion) { AJ.clear(); AJ.add(arg); }
   render();
   window.scrollTo(0, y || 0);
+  if (seccion && !y) [...document.querySelectorAll('[data-aj]')].find((x) => x.dataset.aj === arg)?.scrollIntoView({ block: 'start' });
 }
 function ir(hash, { pestana = false } = {}) {
   if (navPendiente) return;
@@ -382,13 +406,17 @@ if (window.visualViewport) {
   visualViewport.addEventListener('scroll', ajustarTeclado);
 }
 
-/** Abre una hoja. Si se pasa `pie`, esos botones quedan fijos abajo, siempre a la vista. */
+/**
+ * Abre una hoja. Si se pasa `pie`, esos botones quedan fijos abajo, siempre a la vista, con el
+ * mensaje de error (data-s="err") justo encima.
+ */
 function mostrarSheet(html, cancel, pie = '') {
+  quitarDeshacer();
   document.getElementById('sheet')?.remove();
   const el = document.createElement('div');
   el.id = 'sheet';
   el.innerHTML = pie
-    ? `<div class="panel con-pie" role="dialog" aria-modal="true"><div class="sheet-body"><div class="grab"></div>${html}</div><div class="sheet-foot">${pie}</div></div>`
+    ? `<div class="panel con-pie" role="dialog" aria-modal="true"><div class="sheet-body"><div class="grab"></div>${html}</div><div class="sheet-foot"><p class="err" data-s="err" role="alert"></p>${pie}</div></div>`
     : `<div class="panel" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
   el.addEventListener('click', (e) => { if (e.target === el) cancelarSheet(); });
   document.body.appendChild(el);
@@ -485,8 +513,7 @@ function pedirValor(titulo, { valor = '', ayuda = '', mono = false, extra = null
 
 function filaAviso(a, actual) {
   const o = obraPorId(a.obraId);
-  const texto = [a.descripcion, o?.nombre].filter(Boolean).join(' · ') || 'Sin obra';
-  return `<button data-s="pick" data-id="${a.id}"><span class="num">${a.numero ? esc(a.numero) : SIN_NUM}${a.id === actual ? ' ✓' : ''}</span><span class="ob">${esc(texto)}</span></button>`;
+  return `<button data-s="pick" data-id="${a.id}"${a.id === actual ? ' class="actual"' : ''}><span class="de"><span class="num">${a.numero ? esc(a.numero) : SIN_NUM}</span>${a.descripcion ? ` ${esc(a.descripcion)}` : ''}${a.id === actual ? ' ✓' : ''}</span><span class="ob">${esc(o?.nombre || 'Sin obra')}</span></button>`;
 }
 const pareceNumero = (q) => /^\d[\d\s.,/_-]*$/.test((q || '').trim());
 
@@ -518,8 +545,12 @@ function elegirAviso({ titulo = 'Elige el caso', permitirNinguno = false, actual
         <div class="buscar-nuevo"><input class="input" type="search" placeholder="Buscar caso u obra" data-s="q" aria-label="Buscar caso" autocomplete="off" value="${esc(busqueda)}"><button class="btn primary" data-s="nuevo">+ Nuevo</button></div>
         <div class="picklist" data-s="lista">${lista(busqueda)}</div>
         ${permitirNinguno ? '<button class="btn" data-s="ninguno">Sin caso</button>' : ''}`, cancelar);
+      // El título y el buscador se quedan quietos y la lista se desplaza con el dedo. La hoja conserva
+      // su alto mientras se filtra, para que el buscador no se mueva.
+      panel.classList.add('con-lista');
+      panel.style.height = `min(${panel.offsetHeight}px, calc(var(--alto-visible, 100vh) * .92))`;
       const $ = (s) => panel.querySelector(`[data-s="${s}"]`);
-      $('q').addEventListener('input', (e) => { busqueda = e.target.value; $('lista').innerHTML = lista(busqueda); });
+      $('q').addEventListener('input', (e) => { busqueda = e.target.value; $('lista').innerHTML = lista(busqueda); $('lista').scrollTop = 0; });
       panel.addEventListener('click', async (e) => {
         const b = e.target.closest('[data-s]');
         if (!b || b.tagName === 'INPUT') return;
@@ -537,8 +568,7 @@ function elegirAviso({ titulo = 'Elige el caso', permitirNinguno = false, actual
     const pintarNuevo = (pre = {}, desdeLista = false) => {
       let confirmarFormato = false;
       const panel = mostrarSheet(`${cabeceraSheet('Nuevo caso')}
-        ${camposAviso(pre)}
-        <p class="field" style="margin:0"><span class="err" data-s="err"></span></p>`, cancelar,
+        ${camposAviso(pre)}`, cancelar,
       '<button class="btn" data-s="cancelar">Cancelar</button><button class="btn primary" data-s="aceptar">Aceptar</button>');
       const $ = (s) => panel.querySelector(`[data-s="${s}"]`);
       const err = (m) => { $('err').textContent = m; };
@@ -609,7 +639,7 @@ function cuandoTxt(f) {
   const d = L.diasEntre(f, hoy());
   if (d === 0) return 'usado hoy';
   if (d === 1) return 'usado ayer';
-  return `usado el ${L.fechaCorta(f)}${f.slice(0, 4) !== hoy().slice(0, 4) ? ' ' + f.slice(0, 4) : ''}`;
+  return `usado el ${L.fechaCorta(f).split(' ').slice(1).join(' ')}${f.slice(0, 4) !== hoy().slice(0, 4) ? ' ' + f.slice(0, 4) : ''}`;
 }
 /** Lista de días de un caso (para la ficha): horas, gastos y dietas de cada día. */
 function diasDeCasoHTML(id) {
@@ -656,7 +686,7 @@ function listaCasos() {
     const obra = obraPorId(a.obraId)?.nombre;
     return `<button class="row btnrow" data-a="editarAviso" data-id="${a.id}"><div class="grow">
       <div class="t1">${a.numero ? `<span class="mono">${esc(a.numero)}</span>` : SIN_NUM}${a.descripcion ? ` ${esc(a.descripcion)}` : ''}</div>
-      <div class="t2">${obra ? esc(obra) : 'Sin obra'} · ${cuandoTxt(u?.ultimo)}${nd ? ` · ${nd} día${nd > 1 ? 's' : ''}` : ''}</div></div>${CHEV}</button>`;
+      <div class="t2">${obra ? esc(obra) : 'Sin obra'} · <span class="nw">${cuandoTxt(u?.ultimo)}${nd ? ` · ${nd} día${nd > 1 ? 's' : ''}` : ''}</span></div></div>${CHEV}</button>`;
   }).join('');
 }
 function vCasos() {
@@ -669,7 +699,7 @@ function vCasos() {
   return `${top({ titulo: 'Casos', derecha: '<button class="btn small primary" data-a="nuevoAviso">+ Nuevo</button>' })}
   <main class="content">
     <input class="input" type="search" id="casosQ" placeholder="Buscar número, descripción u obra" aria-label="Buscar caso u obra" autocomplete="off" value="${esc(CS.q)}">
-    <div class="pills">${filtros.map(([v, l]) => `<button class="pill" data-a="casosFiltro" data-v="${v}" aria-pressed="${CS.filtro === v}">${l} <span class="cnt">${n[v]}</span></button>`).join('')}</div>
+    <div class="filtros">${filtros.map(([v, l]) => `<button class="pill" data-a="casosFiltro" data-v="${v}" aria-pressed="${CS.filtro === v}">${l} <span class="cnt">${n[v]}</span></button>`).join('')}</div>
     <div class="card flush" id="casosLista">${listaCasos()}</div>
     <p class="small muted" style="padding:0 4px">${ayuda}</p>
   </main>`;
@@ -682,7 +712,6 @@ function editarAviso(id) {
   let confirmarFormato = false;
   const panel = mostrarSheet(`${cabeceraSheet(a.numero ? 'Caso ' + a.numero : 'Caso sin número')}
     ${camposAviso({ num: a.numero, desc: a.descripcion, obraId: a.obraId || '' })}
-    <p class="field" style="margin:0"><span class="err" data-s="err"></span></p>
     <p class="small muted" style="margin:0">Los casos archivados no salen al elegir caso, pero sus horas y gastos se conservan.</p>
     ${diasDeCasoHTML(a.id)}`, null,
   `<button class="btn" data-s="arch">${a.archivado ? 'Recuperar caso' : 'Archivar caso'}</button><button class="btn primary" data-s="ok">Guardar</button>`);
@@ -765,47 +794,53 @@ const ACC = {
     const ahora = L.ahoraMin();
     const a = await elegirAviso({ titulo: '¿A qué caso vas?' });
     if (a === undefined) return;
+    const antes = copiaTramos();
     abrirTramo('desplazamiento', a, ahora);
-    commit();
+    commitDeshacer(`De viaje desde las ${L.fmtHora(ahora)}`, antes);
   },
   async empezar() {
     if (abiertoAntiguo()) return;
     const ahora = L.ahoraMin();
     const a = await elegirAviso({ titulo: '¿En qué caso trabajas?' });
     if (a === undefined) return;
+    const antes = copiaTramos();
     abrirTramo('trabajo', a, ahora);
-    commit();
+    commitDeshacer(`Trabajando desde las ${L.fmtHora(ahora)}`, antes);
   },
   llegoCliente() {
     const ahora = L.ahoraMin();
+    const antes = copiaTramos();
     const t = cerrarAbierto(ahora);
     abrirTramo('trabajo', t?.avisoId, ahora);
-    commit();
+    commitDeshacer(`Trabajando desde las ${L.fmtHora(ahora)}`, antes);
   },
   terminar() {
+    const antes = copiaTramos();
     cerrarAbierto(L.ahoraMin());
-    commit();
-    toast('Tramo cerrado. Revisa el día cuando quieras.');
+    commitDeshacer('Terminado. Revisa el día cuando quieras.', antes);
   },
   comer() {
     const ahora = L.ahoraMin();
+    const antes = copiaTramos();
     cerrarAbierto(ahora);
     abrirTramo('comida', null, ahora);
-    commit();
+    commitDeshacer(`Comiendo desde las ${L.fmtHora(ahora)}`, antes);
   },
   volver() {
     const ahora = L.ahoraMin();
+    const antes = copiaTramos();
     cerrarAbierto(ahora);
     abrirTramo('trabajo', avisoTrabajoReciente(), ahora);
-    commit();
+    commitDeshacer(`Trabajando desde las ${L.fmtHora(ahora)}`, antes);
   },
   async cambioAviso() {
     const ahora = L.ahoraMin();
     const a = await elegirAviso({ titulo: '¿A qué caso cambias?', actual: tramoAbierto()?.avisoId });
     if (a === undefined) return;
+    const antes = copiaTramos();
     cerrarAbierto(ahora);
     abrirTramo('trabajo', a, ahora);
-    commit();
+    commitDeshacer(`Cambio de caso a las ${L.fmtHora(ahora)}`, antes);
   },
   async salgoCliente() {
     const ahora = L.ahoraMin();
@@ -820,9 +855,10 @@ const ACC = {
       if (a === undefined) return;
       aviso = a;
     }
+    const antes = copiaTramos();
     cerrarAbierto(ahora);
     abrirTramo('desplazamiento', aviso, ahora);
-    commit();
+    commitDeshacer(`De viaje desde las ${L.fmtHora(ahora)}`, antes);
   },
   nuevoTramo(d) {
     const pre = d.ini != null ? { ini: +d.ini, fin: +d.fin, avisoId: d.aviso || null } : null;
@@ -859,6 +895,12 @@ const ACC = {
     commit();
   },
   atras() { volver(); },
+  vacaciones(d) { ponerVacaciones(d.f || hoy()); },
+  quitarVacaciones(d) {
+    const antes = copiaTramos();
+    S.tramos = S.tramos.filter((t) => !(t.fecha === d.f && t.tipo === 'vacaciones'));
+    commitDeshacer('Vacaciones quitadas', antes);
+  },
   // Gastos
   dieta(d) {
     const k = `${d.f}|${d.aviso}`;
@@ -949,6 +991,7 @@ const ACC = {
     commit();
   },
   async copiaDescargar() { await hacerCopia(); },
+  async deCero() { await empezarDeCero(); },
 };
 
 // ---------------------------------------------------------------------------
@@ -964,8 +1007,12 @@ function editarTramo(id, fechaNueva, pre = null) {
   let enCurso = !!t0 && t0.fin == null;
   let confirmarSolape = false;
   let panel;
+  let masAbierto = !!(t0 && (t0.tipo || (t0.comp && t0.comp !== S.ajustes.compDefecto))); // apartado «Más opciones»
+  let altura = 0;
 
   const leer = () => {
+    altura = panel.querySelector('.sheet-body').scrollTop;
+    masAbierto = panel.querySelector('[data-s="mas"]').open;
     const q = (s) => panel.querySelector(`[data-s="${s}"]`);
     tmp.fecha = q('fecha').value || tmp.fecha;
     tmp.ini = L.parseHora(q('ini').value);
@@ -973,8 +1020,9 @@ function editarTramo(id, fechaNueva, pre = null) {
     tmp.fin = fin;
     enCurso = q('curso') ? q('curso').checked : false;
     tmp.comentario = q('com').value;
-    if (tmp.tipo && !L.llevaAviso(tmp.tipo)) tmp.avisoId = null;
+    if (sinCaso()) tmp.avisoId = null;
   };
+  const sinCaso = () => (tmp.tipo ? !L.llevaAviso(tmp.tipo) : tmp.clase === 'comida');
   const modo = () => (tmp.tipo ? tmp.tipo : 'auto:' + tmp.clase);
   const btnModo = (v, l) => `<button class="choice" data-s="modo" data-v="${v}" aria-pressed="${modo() === v}">${esc(l)}</button>`;
 
@@ -991,15 +1039,20 @@ function editarTramo(id, fechaNueva, pre = null) {
       <button class="linkbtn" data-s="completa" style="align-self:flex-start">Poner jornada completa (08:00 + ${L.fmtHM(objetivoDia(tmp.fecha) || L.JORNADA_INVIERNO)})</button>
       <div class="label-up">Qué es</div>
       <div class="grid3">${btnModo('auto:trabajo', 'Trabajo')}${btnModo('auto:desplazamiento', 'Viaje')}${btnModo('auto:comida', 'Comida')}</div>
-      <p class="small muted" style="margin:0">Con «Trabajo» y «Viaje» la app decide si es ordinaria, prolongación o extra. Si prefieres fijarlo tú, elige el tipo:</p>
-      <div class="grid2">${L.TIPOS.filter((t) => t.id !== 'comida').map((t) => btnModo(t.id, t.label)).join('')}</div>
-      <div class="label-up">Si sale extra, ¿cómo la compensas?</div>
-      <div class="segm small">${Object.keys(L.COMP).map((c) => `<button data-s="comp" data-v="${c}" aria-pressed="${tmp.comp === c}">${L.COMP[c]}</button>`).join('')}</div>
-      ${tmp.tipo && !L.llevaAviso(tmp.tipo) ? '<p class="small muted" style="margin:0">Este tipo de hora no lleva caso ni obra.</p>' : `<div class="label-up">Caso</div>
+      ${sinCaso() ? '<p class="small muted" style="margin:0">Este tipo de hora no lleva caso ni obra.</p>' : `<div class="label-up">Caso</div>
       <button class="choice" data-s="aviso">${tmp.avisoId ? avisoHTML(tmp.avisoId) : '<span class="muted">Sin caso · tocar para elegir</span>'}</button>`}
       <label class="field">Comentario<textarea data-s="com" rows="2">${esc(tmp.comentario)}</textarea></label>
-      <p class="field"><span class="err" data-s="err"></span></p>
-      <div class="grid2">${t0 ? '<button class="btn danger" data-s="del">Eliminar</button>' : '<span></span>'}<button class="btn primary" data-s="ok">Guardar</button></div>`);
+      <details class="mas" data-s="mas" ${masAbierto ? 'open' : ''}>
+        <summary><span class="grow"><b>Tipo de hora y compensación</b><span class="t2">${tmp.tipo ? `Fijado por ti: ${esc(L.TIPO[tmp.tipo].label)}` : 'Lo decide la app'} · si sale extra: ${L.COMP[tmp.comp].toLowerCase()}</span></span>${IC.abajo}</summary>
+        <div class="cuerpo">
+          <p class="small muted" style="margin:0">Con «Trabajo» y «Viaje» la app decide si es ordinaria, prolongación o extra. Si prefieres fijarlo tú, elige el tipo:</p>
+          <div class="grid2">${L.TIPOS.filter((t) => t.id !== 'comida').map((t) => btnModo(t.id, t.label)).join('')}</div>
+          <div class="label-up">Si sale extra, ¿cómo la compensas?</div>
+          <div class="segm small">${Object.keys(L.COMP).map((c) => `<button data-s="comp" data-v="${c}" aria-pressed="${tmp.comp === c}">${L.COMP[c]}</button>`).join('')}</div>
+        </div>
+      </details>`, null,
+    `${t0 ? '<button class="btn danger" data-s="del">Eliminar</button>' : '<button class="btn" data-s="cancelar">Cancelar</button>'}<button class="btn primary" data-s="ok">Guardar</button>`);
+    panel.querySelector('.sheet-body').scrollTop = altura;
     const q = (s) => panel.querySelector(`[data-s="${s}"]`);
     q('curso')?.addEventListener('change', (e) => { q('fin').disabled = e.target.checked; });
     panel.addEventListener('click', onClick);
@@ -1010,13 +1063,13 @@ function editarTramo(id, fechaNueva, pre = null) {
     if (!b || b.tagName === 'INPUT' || b.tagName === 'TEXTAREA') return;
     const s = b.dataset.s;
     const err = (m) => { panel.querySelector('[data-s="err"]').textContent = m; };
-    if (s === 'x') return cancelarSheet();
+    if (s === 'x' || s === 'cancelar') return cancelarSheet();
     if (s === 'modo') {
       leer();
       const v = b.dataset.v;
       if (v.startsWith('auto:')) { tmp.tipo = null; tmp.clase = v.slice(5); }
       else { tmp.tipo = v; if (v === 'desplazamiento') tmp.clase = 'desplazamiento'; else tmp.clase = 'trabajo'; }
-      if (tmp.tipo && !L.llevaAviso(tmp.tipo)) tmp.avisoId = null;
+      if (sinCaso()) tmp.avisoId = null;
       else if (!tmp.avisoId) tmp.avisoId = ultimoAviso();
       pintar();
       return;
@@ -1094,6 +1147,58 @@ async function cambiarTipoSegmento(tramoId, ini, fin) {
 }
 
 // ---------------------------------------------------------------------------
+// Vacaciones por días enteros
+// ---------------------------------------------------------------------------
+function ponerVacaciones(f0) {
+  const panel = mostrarSheet(`${cabeceraSheet('Vacaciones')}
+    <div class="grid2">
+      <label class="field">Primer día<input type="date" data-s="desde" value="${f0}"></label>
+      <label class="field">Último día<input type="date" data-s="hasta" value="${f0}"></label>
+    </div>
+    <div class="note vac-info" data-s="info" role="status"></div>`, null,
+  '<button class="btn" data-s="cancelar">Cancelar</button><button class="btn primary" data-s="ok">Guardar</button>');
+  const q = (s) => panel.querySelector(`[data-s="${s}"]`);
+  const lista = (xs) => xs.map((x) => L.fechaCorta(x.fecha)).join(', ');
+  const plan = () => L.planVacaciones(q('desde').value, q('hasta').value, { festivos: fset(), jornadaDe: objetivoDia, tramosDe });
+  const fechasMal = () => !q('desde').value || !q('hasta').value || q('hasta').value < q('desde').value || L.diasEntre(q('desde').value, q('hasta').value) > 366;
+  const pintar = () => {
+    q('err').textContent = '';
+    if (fechasMal()) { q('info').textContent = 'Revisa las fechas.'; return; }
+    const p = plan();
+    const n = p.dias.length;
+    const por = (m) => p.saltados.filter((x) => x.motivo === m);
+    const lineas = [n
+      ? `<b>${n === 1 ? L.fechaLarga(p.dias[0].fecha) : `${n} días`} de vacaciones</b> · ${L.fmtHM(p.total)}${n > 1 ? ' en total' : ''}. Cuentan como jornada hecha.`
+      : '<b>No hay ningún día que marcar.</b>'];
+    if (por('finde').length) lineas.push(`Fin de semana, no cuenta: ${lista(por('finde'))}.`);
+    if (por('festivo').length) lineas.push(`Festivo, no cuenta: ${lista(por('festivo'))}.`);
+    if (por('sinjornada').length) lineas.push(`Con jornada 0:00, no cuenta: ${lista(por('sinjornada'))}.`);
+    if (por('vacaciones').length) lineas.push(`Ya de vacaciones: ${lista(por('vacaciones'))}.`);
+    if (por('horas').length) lineas.push(`Con horas ya apuntadas, se queda como está: ${lista(por('horas'))}. Para coger solo unas horas, usa «+ Añadir tramo» y elige Vacaciones.`);
+    if (p.dias.length + p.saltados.length > 1) lineas.push('Si hay algún festivo en medio, márcalo antes para que no te gaste un día.');
+    q('info').innerHTML = lineas.map((x) => `<div>${x}</div>`).join('');
+  };
+  q('desde').addEventListener('change', () => { if (q('hasta').value < q('desde').value) q('hasta').value = q('desde').value; pintar(); });
+  q('hasta').addEventListener('change', pintar);
+  pintar();
+  panel.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-s]');
+    if (!b || b.tagName === 'INPUT') return;
+    if (b.dataset.s === 'x' || b.dataset.s === 'cancelar') return cancelarSheet();
+    if (b.dataset.s !== 'ok') return;
+    if (fechasMal()) { q('err').textContent = 'El último día tiene que ser igual o posterior al primero (y como mucho un año).'; return; }
+    const { dias } = plan();
+    if (!dias.length) { q('err').textContent = 'En esas fechas no hay ningún día que marcar.'; return; }
+    const antes = copiaTramos();
+    for (const x of dias) {
+      S.tramos.push({ id: uid(), fecha: x.fecha, ini: L.INICIO_VACACIONES, fin: L.INICIO_VACACIONES + x.min, clase: 'trabajo', tipo: 'vacaciones', avisoId: null, comp: S.ajustes.compDefecto, comentario: '' });
+    }
+    await cerrarSheet();
+    commitDeshacer(dias.length === 1 ? `Vacaciones: ${L.fechaCorta(dias[0].fecha)}` : `Vacaciones: ${dias.length} días`, antes);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Editor de gasto
 // ---------------------------------------------------------------------------
 async function comprimir(file) {
@@ -1135,7 +1240,9 @@ function editarGasto(id, fecha, avisoId) {
   const tmp = g0 ? { ...g0, fotos: [...(g0.fotos || [])] } : { id: uid(), fecha, avisoId, cat: 'Peaje', importe: null, km: null, detalle: '', fotos: [] };
   const nuevas = [], quitadas = [];
   let panel;
+  let altura = 0;
   const leer = () => {
+    altura = panel.querySelector('.sheet-body').scrollTop;
     const q = (s) => panel.querySelector(`[data-s="${s}"]`);
     if (q('km')) tmp.km = parseNum(q('km').value);
     if (q('importe')) tmp.importe = parseNum(q('importe').value);
@@ -1157,10 +1264,10 @@ function editarGasto(id, fecha, avisoId) {
       <div class="grid2">
         <label class="btn filebtn">${IC.camara} Hacer foto<input type="file" accept="image/*" capture="environment" data-s="foto"></label>
         <label class="btn filebtn">Galería o PDF<input type="file" accept="image/*,application/pdf" multiple data-s="foto"></label>
-      </div>
-      <p class="field"><span class="err" data-s="err"></span></p>
-      <div class="grid2">${g0 ? '<button class="btn danger" data-s="del">Eliminar</button>' : '<span></span>'}<button class="btn primary" data-s="ok">Guardar</button></div>`,
-    async () => { for (const f of nuevas) await DB.fotoBorrar(f); });
+      </div>`,
+    async () => { for (const f of nuevas) await DB.fotoBorrar(f); },
+    `${g0 ? '<button class="btn danger" data-s="del">Eliminar</button>' : '<button class="btn" data-s="cancelar">Cancelar</button>'}<button class="btn primary" data-s="ok">Guardar</button>`);
+    panel.querySelector('.sheet-body').scrollTop = altura;
     hidratarFotos(panel);
     panel.querySelectorAll('[data-s="foto"]').forEach((inp) => inp.addEventListener('change', async (e) => {
       const files = [...e.target.files];
@@ -1183,7 +1290,7 @@ function editarGasto(id, fecha, avisoId) {
     if (!b || b.tagName === 'INPUT') return;
     const s = b.dataset.s;
     const err = (m) => { panel.querySelector('[data-s="err"]').textContent = m; };
-    if (s === 'x') return cancelarSheet();
+    if (s === 'x' || s === 'cancelar') return cancelarSheet();
     if (s === 'cat') { leer(); tmp.cat = b.dataset.v; pintar(); return; }
     if (s === 'aviso') {
       leer();
@@ -1271,6 +1378,31 @@ function faltan(hecho, objetivo, que) {
   return [`${ok} · ${L.fmtHM(-d)} por encima`, 'ok'];
 }
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Pasar de un día a otro: el anterior, el siguiente o cualquiera con el calendario. */
+function navDia(f, base) {
+  const a = L.addDias(f, -1), s = L.addDias(f, 1);
+  const txt = (x) => `${cap(L.nombreDia(x))} ${Number(x.slice(8))}`;
+  return `<div class="daynav">
+    <a class="btn small" href="${base}${a}" aria-label="Día anterior">${IC.atras}${txt(a)}</a>
+    <label class="btn small fechabtn">${IC.calendario}Otro día<input type="date" data-campo="irDia" data-base="${base}" value="${f}" aria-label="Ir a otro día"></label>
+    <a class="btn small" href="${base}${s}" aria-label="Día siguiente">${txt(s)}${IC.sig}</a>
+  </div>`;
+}
+/** Los siete días de la semana con sus horas; tocando uno se abre. */
+function tiraSemana(f) {
+  const h = hoy();
+  return `<div class="tira">${L.diasSemana(f).map((x, i) => {
+    const d = calcDia(x);
+    const min = d.tot.computable;
+    let txt = '–', cls = '', voz = 'sin horas';
+    if (L.esDiaVacaciones(d.ts)) { txt = 'Vac.'; cls = 't-vacaciones con'; voz = 'vacaciones'; }
+    else if (min) { txt = L.fmtHM(min); cls = 't-ordinaria con'; voz = `${txt} horas`; }
+    else if (d.festivo) { txt = 'Fest.'; voz = 'festivo'; }
+    else if (x < h && d.objetivo > 0) { txt = '0:00'; cls = 'falta'; }
+    const pct = d.objetivo > 0 ? Math.min(100, Math.round((d.tot.jornada / d.objetivo) * 100)) : min ? 100 : 0;
+    return `<a class="${cls}${x === h ? ' hoy' : ''}" href="#/dia/${x}" aria-label="${L.fechaLarga(x)}, ${voz}"><span class="dl">${'LMXJVSD'[i]}</span><b>${Number(x.slice(8))}</b><span class="bar"><i style="width:${pct}%"></i></span><span class="hh">${txt}</span></a>`;
+  }).join('')}</div>`;
+}
 const rango = (s) => `${L.fmtHora(s.ini)}–${s.abierto ? 'ahora' : L.fmtHora(s.fin)}`;
 const chip = (tipo, extra = '') => `<span class="chip t-${tipo}">${esc(L.TIPO[tipo]?.label || tipo)}${extra}</span>`;
 
@@ -1319,45 +1451,57 @@ function vHoy() {
   }
   const uc = S.ajustes.ultimaCopia;
   if (S.tramos.length > 3 && (!uc || L.diasEntre(uc, f) >= 7)) {
-    avisos += `<div class="warn">${uc ? `Tu última copia de seguridad es del ${L.fechaCorta(uc)}.` : 'Aún no has hecho ninguna copia de seguridad.'} <a class="linkbtn" href="#/ajustes">Hacer copia</a></div>`;
+    avisos += `<div class="warn">${uc ? `Tu última copia de seguridad es del ${L.fechaCorta(uc)}.` : 'Aún no has hecho ninguna copia de seguridad.'} <a class="linkbtn" href="#/ajustes/copia">Hacer copia</a></div>`;
   }
   if (!S.inicial) {
-    avisos += `<div class="note">Para que las bolsas de prolongación y extras cuadren, mete en Ajustes lo que ya llevabas acumulado este año. <a href="#/ajustes">Ir a Ajustes</a></div>`;
+    avisos += `<div class="note">Para que las bolsas de prolongación y extras cuadren, mete en Ajustes lo que ya llevabas acumulado este año. <a href="#/ajustes/saldos">Ir a Ajustes</a></div>`;
   }
 
   let hero;
   if (ab && ab.fecha === f) {
-    const seg = d.segs.filter((s) => s.tramoId === ab.id).pop();
+    // Recién fichado aún no hay ni un minuto: se mira qué será el primero
+    const seg = d.segs.filter((s) => s.tramoId === ab.id).pop()
+      || L.clasificarDia(d.ts, { objetivo: d.objetivo, laborable: d.laborable, ahora: ab.ini + 1, compDefecto: S.ajustes.compDefecto }).filter((s) => s.tramoId === ab.id).pop();
     const tipo = seg ? seg.tipo : ab.clase === 'comida' ? 'comida' : 'ordinaria';
-    let etiqueta = L.TIPO[tipo].label;
-    if (ab.clase === 'desplazamiento' && !ab.tipo && tipo !== 'desplazamiento') etiqueta = `Viaje · ${etiqueta}`;
+    const [icono, estado] = { desplazamiento: [IC.viaje, 'De viaje'], comida: [IC.comida, 'Comiendo'] }[ab.clase] || [IC.trabajo, 'Trabajando'];
     let botones;
     if (ab.clase === 'desplazamiento') {
-      botones = `<button class="btn primary span2" data-a="llegoCliente">Llego al caso</button>
-        <button class="btn" data-a="terminar">Llego a casa</button><button class="btn" data-a="comer">Paro a comer</button>`;
+      botones = `<button class="btn primary span2" data-a="llegoCliente">${IC.llegar}Llego al caso</button>
+        <button class="btn" data-a="terminar">${IC.casa}Llego a casa</button><button class="btn" data-a="comer">${IC.comida}Paro a comer</button>`;
     } else if (ab.clase === 'comida') {
-      botones = `<button class="btn primary span2" data-a="volver">Vuelvo al trabajo</button><button class="btn span2" data-a="terminar">Termino la jornada</button>`;
+      botones = `<button class="btn primary span2" data-a="volver">${IC.trabajo}Vuelvo al trabajo</button><button class="btn span2" data-a="terminar">${IC.fin}Termino la jornada</button>`;
     } else {
-      botones = `<button class="btn primary span2" data-a="salgoCliente">Salgo del caso</button>
-        <button class="btn" data-a="comer">Paro a comer</button><button class="btn" data-a="cambioAviso">Cambio de caso</button>
-        <button class="btn span2" data-a="terminar">Termino aquí (sin viaje)</button>`;
+      botones = `<button class="btn primary span2" data-a="salgoCliente">${IC.viaje}Salgo del caso</button>
+        <button class="btn" data-a="comer">${IC.comida}Paro a comer</button><button class="btn" data-a="cambioAviso">${IC.cambiar}Cambio de caso</button>
+        <button class="btn span2" data-a="terminar">${IC.fin}Termino aquí (sin viaje)</button>`;
     }
     const i = infoAviso(ab.avisoId);
-    hero = `<section class="hero">
-      <div class="hrow"><span class="chip t-${tipo}">${esc(etiqueta)} · en curso</span><span class="since">desde ${L.fmtHora(ab.ini)}</span></div>
-      <div class="timer">${L.fmtHM(L.ahoraMin() - ab.ini)}</div>
+    // La tarjeta toma el color del tipo de hora que está contando ahora mismo
+    hero = `<section class="hero activo t-${tipo}">
+      <div class="hrow"><span class="estado">${icono}${estado}</span><span class="since">desde las ${L.fmtHora(ab.ini)}</span></div>
+      <div class="hrow"><div class="timer">${L.fmtHM(L.ahoraMin() - ab.ini)}</div>${ab.clase !== 'comida' ? `<span class="cuenta">${esc(L.TIPO[tipo].label)}</span>` : ''}</div>
       ${ab.clase !== 'comida' ? `<div class="who">${i ? `<div class="since">${i.num ? `Caso <span class="num">${esc(i.num)}</span>` : 'Caso todavía sin número'}</div><div class="obra">${esc(i.texto)}</div>` : '<div class="obra">Sin caso</div>'}</div>` : ''}
       <div class="grid2">${botones}</div>
+    </section>`;
+  } else if (L.esDiaVacaciones(d.ts)) {
+    hero = `<section class="hero activo t-vacaciones">
+      <div class="hrow"><span class="estado">${IC.sol}Hoy estás de vacaciones</span></div>
+      <div class="timer">${L.fmtHM(d.tot.jornada)}</div>
+      <div class="grid2">
+        <button class="btn" data-a="salirCasa">${IC.casa}Salgo de casa</button>
+        <button class="btn" data-a="quitarVacaciones" data-f="${f}">Quitar vacaciones</button>
+      </div>
     </section>`;
   } else {
     const estado = d.ts.length ? (d.tot.jornada >= d.objetivo ? 'Jornada terminada' : 'Sin tramo en curso') : d.festivo ? 'Hoy es festivo' : !d.laborable ? 'Fin de semana' : 'Sin empezar';
     hero = `<section class="hero">
-      <div class="hrow"><span class="since">${estado}</span>${d.ts.length ? '<span class="since">trabajado hoy</span>' : ''}</div>
+      <div class="hrow"><span class="estado">${estado}</span>${d.ts.length ? '<span class="since">trabajado hoy</span>' : ''}</div>
       ${d.ts.length ? `<div class="timer">${L.fmtHM(d.tot.computable)}</div>` : ''}
       <div class="grid2">
-        <button class="btn primary span2" data-a="salirCasa">Salgo de casa</button>
-        <button class="btn" data-a="empezar">Empiezo a trabajar</button>
-        <button class="btn" data-a="nuevoTramo" data-fecha="${f}">Otras horas</button>
+        <button class="btn primary span2" data-a="salirCasa">${IC.casa}Salgo de casa</button>
+        <button class="btn span2" data-a="empezar">${IC.trabajo}Empiezo a trabajar</button>
+        <button class="btn" data-a="nuevoTramo" data-fecha="${f}">${IC.mas}Otras horas</button>
+        <button class="btn" data-a="vacaciones" data-f="${f}">${IC.sol}Vacaciones</button>
       </div>
     </section>`;
   }
@@ -1365,10 +1509,14 @@ function vHoy() {
   const [hDia, cDia] = d.objetivo ? faltan(d.tot.jornada, d.objetivo, 'jornada') : ['Hoy no es laborable: lo que trabajes cuenta como extra', ''];
   const [hSem, cSem] = faltan(sem.jornada, sem.objetivo, 'semana');
   const [hMes, cMes] = faltan(mes.jornada, mes.objetivo, 'mes');
+  const hProl = d.tot.prol >= L.PROL_MAX_DIA ? 'Máximo diario alcanzado: lo que siga se propone como extra' : d.tot.prol > 0 ? 'Pasadas las 2:00 se propone como extra' : '';
   const contadores = `<section class="card">
     ${meter('Jornada de hoy', d.tot.jornada, d.objetivo, hDia, cDia, '#1D5FB8')}
-    ${d.laborable ? meter('Prolongación de hoy', d.tot.prol, L.PROL_MAX_DIA, d.tot.prol >= L.PROL_MAX_DIA ? 'Máximo diario alcanzado: lo que siga se propone como extra' : 'Pasadas las 2:00 se propone como extra', d.tot.prol >= L.PROL_MAX_DIA ? 'bad' : '', '#B45309') : ''}
+    ${d.laborable ? meter('Prolongación de hoy', d.tot.prol, L.PROL_MAX_DIA, hProl, d.tot.prol >= L.PROL_MAX_DIA ? 'bad' : '', '#B45309') : ''}
     ${meter('Extra de hoy', d.tot.extra, ESCALA_BARRA_EXTRA, '', '', '#B91C1C', false)}
+  </section>
+  <section class="card">
+    ${tiraSemana(f)}
     ${meter(`Semana ${L.semanaISO(f)}`, sem.jornada, sem.objetivo, hSem, cSem)}
     ${meter(cap(L.mesLargo(f.slice(0, 7))), mes.jornada, mes.objetivo, hMes, cMes)}
   </section>`;
@@ -1412,27 +1560,31 @@ function vDia(f) {
     </div>`)).join('');
   const sinFin = d.ts.filter((t) => t.fin == null && f !== hoy()).map((t) => `<div class="seg"><div class="l1"><span class="mono">${L.fmtHora(t.ini)}–?</span><button class="btn small" style="margin-left:auto" data-a="editTramo" data-id="${t.id}">Poner hora de fin</button></div></div>`).join('');
   const t = d.tot;
-  return `${top({ kicker: `${f.slice(0, 4)} · ${marcas || 'Horario de invierno'}`, titulo: L.fechaLarga(f), atras: true,
-    derecha: `<a class="iconbtn" href="#/dia/${L.addDias(f, -1)}" aria-label="Día anterior">${IC.atras}</a><a class="iconbtn" href="#/dia/${L.addDias(f, 1)}" aria-label="Día siguiente">${IC.sig}</a>` })}
+  const totalesHTML = `<section class="card tots">
+      <div><div class="k">Jornada</div><div class="v txt-t t-ordinaria">${L.fmtHM(t.jornada)}</div><div class="h">de ${L.fmtHM(d.objetivo)}${t.porTipo.desplazamiento ? ` · ${L.fmtHM(t.porTipo.desplazamiento)} de viaje` : ''}</div></div>
+      <div><div class="k">Prolongación</div><div class="v txt-t t-prolongacion">${L.fmtHM(t.prol)}</div><div class="h">máx. 2:00</div></div>
+      <div><div class="k">Extra</div><div class="v txt-t t-extra">${L.fmtHM(t.extra)}</div></div>
+      <div><div class="k">Total computable</div><div class="v">${L.fmtHM(t.computable)}</div><div class="h">Comida ${L.fmtHM(t.comida)} aparte</div></div>
+    </section>`;
+  return `${top({ kicker: `${f.slice(0, 4)} · ${marcas || 'Horario de invierno'}`, titulo: L.fechaLarga(f), atras: true })}
   <main class="content">
+    ${navDia(f, '#/dia/')}
+    ${d.ts.length ? totalesHTML : ''}
+    ${warns.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
+    <div class="card flush">${segs || sinFin ? segs + sinFin : '<div class="empty">No hay tramos este día.</div>'}</div>
+    ${d.segs.length ? '<p class="small muted" style="margin:0;padding:0 4px">Toca el tipo de un tramo para cambiarlo, o el lápiz para cambiar horas, fecha o caso.</p>' : ''}
+    <div class="grid2">
+      <button class="btn dashed span2" data-a="nuevoTramo" data-fecha="${f}">+ Añadir tramo</button>
+      ${d.ts.some((x) => x.tipo === 'vacaciones')
+        ? `<button class="btn dashed" data-a="quitarVacaciones" data-f="${f}">Quitar vacaciones</button>`
+        : `<button class="btn dashed" data-a="vacaciones" data-f="${f}">${IC.sol}Vacaciones</button>`}
+      <button class="btn dashed" data-a="festivo" data-f="${f}">${d.festivo ? 'Quitar festivo' : 'Marcar festivo'}</button>
+    </div>
     <section class="card" style="flex-direction:row;align-items:center;justify-content:space-between">
       <div><div class="small muted" style="font-weight:600">Jornada ordinaria de este día</div><div class="mono" style="font-size:20px;font-weight:600">${L.fmtHM(d.objetivo)}${d.objetivo !== d.base ? ` <span class="small muted">(normal ${L.fmtHM(d.base)})</span>` : ''}</div></div>
       <button class="btn small" data-a="objetivo" data-f="${f}">Cambiar</button>
     </section>
-    ${warns.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
-    ${d.segs.length ? '<div class="note">Toca el tipo de un tramo para cambiarlo, o el lápiz para cambiar horas, fecha o caso.</div>' : ''}
-    <div class="card flush">${segs || sinFin ? segs + sinFin : '<div class="empty">No hay tramos este día.</div>'}</div>
-    <div class="grid2">
-      <button class="btn dashed" data-a="nuevoTramo" data-fecha="${f}">+ Añadir tramo</button>
-      <button class="btn dashed" data-a="festivo" data-f="${f}">${d.festivo ? 'Quitar festivo' : 'Marcar festivo'}</button>
-    </div>
     <label class="field">Comentario del día<textarea data-campo="comentarioDia" data-f="${f}" rows="2" placeholder="Opcional">${esc(S.dias[f]?.comentario || '')}</textarea></label>
-    <section class="card tots">
-      <div><div class="k">Jornada</div><div class="v txt-t t-ordinaria">${L.fmtHM(t.jornada)}</div><div class="h">de ${L.fmtHM(d.objetivo)}${t.porTipo.desplazamiento ? ` · ${L.fmtHM(t.porTipo.desplazamiento)} de viaje` : ''}</div></div>
-      <div><div class="k">Prolongación</div><div class="v txt-t t-prolongacion">${L.fmtHM(t.prol)}</div><div class="h">máx. 2:00</div></div>
-      <div><div class="k">Extra</div><div class="v txt-t t-extra">${L.fmtHM(t.extra)}</div><div class="h">&nbsp;</div></div>
-      <div><div class="k">Total computable</div><div class="v">${L.fmtHM(t.computable)}</div><div class="h">Comida ${L.fmtHM(t.comida)} aparte</div></div>
-    </section>
     <a class="btn" href="#/gastos/${f}">Gastos de este día</a>
   </main>`;
 }
@@ -1471,8 +1623,9 @@ function vGastos(f) {
       <button class="btn dashed small" data-a="nuevoGasto" data-f="${f}" data-aviso="${id}">+ Añadir gasto${IC.camara}</button>
     </section>`;
   }).join('');
-  return `${top({ kicker: 'Gastos', titulo: L.fechaLarga(f), derecha: `<a class="iconbtn" href="#/gastos/${L.addDias(f, -1)}" aria-label="Día anterior">${IC.atras}</a><a class="iconbtn" href="#/gastos/${L.addDias(f, 1)}" aria-label="Día siguiente">${IC.sig}</a>` })}
+  return `${top({ kicker: 'Gastos', titulo: L.fechaLarga(f) })}
   <main class="content">
+    ${navDia(f, '#/gastos/')}
     <div class="sec-title"><span class="small muted">Km del día: <b class="mono">${numES(km)} km</b></span>${f !== hoy() ? `<a class="linkbtn" href="#/gastos/${hoy()}">Ir a hoy</a>` : ''}</div>
     ${tarjetas || '<div class="card"><p class="muted">Este día no tiene casos. Elige uno para apuntar dietas o gastos.</p></div>'}
     <button class="btn dashed" data-a="avisoGastos" data-f="${f}">+ Añadir otro caso a este día</button>
@@ -1485,8 +1638,9 @@ function periodo() {
   const ref = R.ref || hoy();
   if (R.modo === 'semana') {
     const fechas = L.diasSemana(ref);
-    const anio = fechas[3].slice(0, 4);
-    return { fechas, titulo: `Semana ${L.semanaISO(ref)}`, sub: `${L.fechaCorta(fechas[0])} – ${L.fechaCorta(fechas[6])} ${anio}`, archivo: `semana-${L.semanaISO(ref)}-${anio}` };
+    const anio = fechas[3].slice(0, 4); // el año al que pertenece la semana (para el nombre del archivo)
+    const [a0, a6] = [fechas[0].slice(0, 4), fechas[6].slice(0, 4)];
+    return { fechas, titulo: `Semana ${L.semanaISO(ref)}`, sub: `${L.fechaCorta(fechas[0])}${a0 !== a6 ? ' ' + a0 : ''} – ${L.fechaCorta(fechas[6])} ${a6}`, archivo: `semana-${L.semanaISO(ref)}-${anio}` };
   }
   const mes = ref.slice(0, 7);
   return { fechas: L.diasMes(ref), titulo: L.nombreMes(mes), sub: '', archivo: `${L.mesLargo(mes)}-${mes.slice(0, 4)}` };
@@ -1565,7 +1719,7 @@ function vResumen() {
           ${L.llevaAviso(s.tipo) ? `<span class="sub">${avisoHTML(s.avisoId)}</span>` : ''}
         </a>`;
       }).join('');
-      const detalle = d.segs.length
+      const detalle = L.esDiaVacaciones(d.ts) ? 'Vacaciones' : d.segs.length
         ? [`Jornada ${L.fmtHM(d.tot.jornada)}`, d.tot.prol && `Prol. ${L.fmtHM(d.tot.prol)}`, d.tot.extra && `Extra ${L.fmtHM(d.tot.extra)}`].filter(Boolean).join(' · ')
         : fs.has(f) ? 'Festivo' : 'Sin horas';
       return `<section class="card flush daycard">
@@ -1644,6 +1798,7 @@ function vResumen() {
     </section>
     <div class="pills"><span class="small muted">Ver por</span>${[['dia', 'Día'], ['aviso', 'Caso'], ['tipo', 'Tipo de hora']].map(([v, l]) => `<button class="pill" data-a="resVista" data-v="${v}" aria-pressed="${R.vista === v}">${l}</button>`).join('')}</div>
     ${lista || '<div class="card"><p class="muted">No hay horas ni gastos en este periodo.</p></div>'}
+    <div class="label-up" style="padding:0 4px">Descargar ${R.modo === 'semana' ? 'esta semana' : 'este mes'}</div>
     <div class="grid3">
       <button class="btn" data-a="exportExcel">Excel</button>
       <button class="btn" data-a="exportPDF">PDF</button>
@@ -1663,7 +1818,7 @@ function vBolsas() {
   const sobre = (v, max) => (v > max ? 'bad' : '');
   return `${top({ kicker: `Año ${f.slice(0, 4)} · a ${L.fechaCorta(f)}`, titulo: 'Bolsas de horas' })}
   <main class="content">
-    ${!S.inicial ? '<div class="warn">Aún no has metido los saldos con los que empezaste. <a href="#/ajustes">Ir a Ajustes</a></div>' : ''}
+    ${!S.inicial ? '<div class="warn">Aún no has metido los saldos con los que empezaste. <a href="#/ajustes/saldos">Ir a Ajustes</a></div>' : ''}
     <section class="card t-prolongacion">
       <h2 class="txt-t">Prolongación</h2>
       <div class="bigline"><span class="big">${L.fmtHM(prol.saldo, true)}</span><span class="small muted">saldo para librar${prol.deuda ? ' (has librado por adelantado)' : ''}</span></div>
@@ -1695,23 +1850,51 @@ function mesesSaldo(fecha) {
   const [y, m] = (fecha || hoy()).split('-').map(Number);
   return [2, 1, 0].map((k) => L.fmtFecha(new Date(y, m - 1 - k, 1)).slice(0, 7));
 }
+/** Apartados de Ajustes: plegados, con su estado a la vista. AJ guarda los que están abiertos. */
+const AJ = new Set();
+const apartado = (id, titulo, estado, html) => `<details class="card ajuste" data-aj="${id}" ${AJ.has(id) ? 'open' : ''}>
+      <summary><span class="grow"><b>${titulo}</b><span class="t2">${esc(estado)}</span></span>${IC.abajo}</summary>
+      <div class="cuerpo">${html}</div>
+    </details>`;
 function vAjustes() {
   const ini = S.inicial || {};
   const meses = mesesSaldo(ini.fecha);
   const lote = (mes) => (ini.prolLotes || []).find((l) => l.mes === mes)?.min;
   const hm = (v) => (v == null ? '' : L.fmtHM(v).replace('−', '-'));
   const festivos = S.festivos.filter((f) => f >= `${Number(hoy().slice(0, 4)) - 1}-01-01`);
+  const proximo = S.festivos.find((f) => f >= hoy());
+  const rs = S.ajustes.recordatorios;
+  const uc = S.ajustes.ultimaCopia;
+  const cocheActivo = S.ajustes.coche.activo;
+  const recTxt = L.RECORDATORIOS.filter((r) => rs[r.id].on).map((r) => `${{ comida: 'Comida', desplazamiento: 'Viaje', trabajo: 'Trabajo' }[r.id]} ${L.fmtHM(rs[r.id].min)}`).join(' · ');
   return `${top({ titulo: 'Ajustes', atras: true })}
   <main class="content">
-    <section class="card">
-      <h2>Festivos y días no laborables</h2>
+    ${apartado('copia', 'Copia de seguridad', uc ? `Última: ${L.fechaLarga(uc)}` : 'Todavía no has hecho ninguna', `
+      <p class="small muted">Los datos y las fotos solo están en este móvil. Descarga una copia de vez en cuando: el archivo queda en Descargas y desde ahí puedes subirlo a Drive o enviártelo por correo.</p>
+      <p class="small">Última copia: <b>${S.ajustes.ultimaCopia ? L.fechaLarga(S.ajustes.ultimaCopia, true) : 'nunca'}</b></p>
+      <button class="btn primary" data-a="copiaDescargar">Descargar copia</button>
+      <label class="btn filebtn">Restaurar desde una copia<input type="file" accept="application/json,.json" data-campo="restaurar"></label>`)}
+    ${apartado('festivos', 'Festivos', proximo ? `Próximo: ${L.fechaLarga(proximo)}` : 'No hay ninguno marcado por delante', `
       <p class="small muted">Un festivo no suma horas a la semana: una semana de invierno con un festivo pasa de 42:30 a 34:00. También puedes marcarlo desde el propio día.</p>
       <div>${festivos.map((f) => `<div class="row" style="padding:6px 0"><div class="grow"><div class="t1">${L.fechaLarga(f, true)}</div></div><button class="iconbtn plain" data-a="delFestivo" data-f="${f}" aria-label="Quitar festivo">${IC.x}</button></div>`).join('') || '<span class="small muted">No has marcado ningún festivo.</span>'}</div>
-      <div style="display:flex;gap:8px"><input class="input" type="date" id="nuevoFestivo" aria-label="Fecha del festivo" style="flex:1"><button class="btn" data-a="addFestivo">Añadir</button></div>
-    </section>
-
-    <section class="card">
-      <h2>Saldos de partida</h2>
+      <div style="display:flex;gap:8px"><input class="input" type="date" id="nuevoFestivo" aria-label="Fecha del festivo" style="flex:1"><button class="btn" data-a="addFestivo">Añadir</button></div>`)}
+    ${apartado('recordatorios', 'Recordatorios', recTxt || 'Apagados', `
+      <p class="small muted">Si un tramo sigue abierto más de este tiempo, sale un aviso arriba en Hoy (lo cierras con la X). Solo se ve con la app abierta: el móvil no puede avisarte con la app cerrada.</p>
+      ${L.RECORDATORIOS.map((r) => {
+        const c = S.ajustes.recordatorios[r.id];
+        return `<div class="recrow"><div class="grow"><div class="t1">${esc(r.label)}</div><div class="small muted">abierto más de</div></div>
+        <input class="input mono" data-campo="recMin" data-k="${r.id}" value="${L.fmtHM(c.min)}" aria-label="${esc(r.label)}: tiempo" autocomplete="off">
+        <button class="toggle" data-a="recOn" data-k="${r.id}" aria-pressed="${c.on}">${c.on ? 'Activado' : 'Apagado'}</button></div>`;
+      }).join('')}`)}
+    ${apartado('extra', 'Compensación de las horas extra', `Se propone: ${L.COMP[S.ajustes.compDefecto].toLowerCase()}`, `
+      <p class="small muted">Compensación que se propone al fichar (luego puedes cambiarla en cada día).</p>
+      <div class="segm small">${Object.keys(L.COMP).map((c) => `<button data-a="compDef" data-v="${c}" aria-pressed="${S.ajustes.compDefecto === c}">${L.COMP[c]}</button>`).join('')}</div>`)}
+    ${apartado('coche', 'Coche eléctrico', cocheActivo ? 'Activado' : 'Apagado', `
+      <p class="small muted">Apunta las cargas y lo que marca el cuentakilómetros para saber lo que te cuesta cada km según dónde cargas. Los km de trabajo salen de los gastos de Kilómetros de tus casos. Si lo apagas no se borra nada.</p>
+      <button class="btn${S.ajustes.coche.activo ? '' : ' primary'}" data-a="cocheActivar">${S.ajustes.coche.activo ? 'Apagar el coche eléctrico' : 'Activar el coche eléctrico'}</button>
+      ${S.ajustes.coche.activo ? `<label class="field"><span>Precio del kWh en casa <span class="opc">(opcional)</span></span><input class="mono" data-campo="precioCasa" inputmode="decimal" value="${numIn(S.ajustes.coche.precioCasa)}" placeholder="0,00" autocomplete="off"><span class="help">En €/kWh. Si lo pones, el coste de las cargas en casa se calcula solo con los kWh (lo puedes cambiar en cada carga).</span></label>
+      <label class="field"><span>Lo que te paga la empresa por km <span class="opc">(opcional)</span></span><input class="mono" data-campo="pagoKm" inputmode="decimal" value="${numIn(S.ajustes.coche.pagoKm)}" placeholder="0,00" autocomplete="off"><span class="help">En €/km. Para compararlo con lo que te cuesta.</span></label>` : ''}`)}
+    ${apartado('saldos', 'Saldos de partida', ini.fecha ? `A fecha de ${L.fechaLarga(ini.fecha, true).toLowerCase()}` : 'Sin poner', `
       <p class="small muted">Lo que ya llevabas acumulado este año antes de empezar con la app. Cópialo del sistema una sola vez, a fecha del último día antes de empezar a usarla (mejor un fin de mes). Formato h:mm; puede ser negativo.</p>
       <label class="field">A fecha de<input type="date" id="sFecha" value="${ini.fecha || ''}"></label>
       <div class="label-up txt-t t-prolongacion">Prolongación pendiente de librar, por mes en que se generó</div>
@@ -1725,43 +1908,83 @@ function vAjustes() {
       </div>
       <label class="field">Bolsa de horas extra disponible<input class="mono" id="sBolsa" value="${hm(ini.bolsaExtra)}" placeholder="0:00"></label>
       <p class="field"><span class="err" id="sErr"></span></p>
-      <button class="btn primary" data-a="guardarSaldos">Guardar saldos</button>
-    </section>
-
-    <section class="card">
-      <h2>Horas extra</h2>
-      <p class="small muted">Compensación que se propone al fichar (luego puedes cambiarla en cada día).</p>
-      <div class="segm small">${Object.keys(L.COMP).map((c) => `<button data-a="compDef" data-v="${c}" aria-pressed="${S.ajustes.compDefecto === c}">${L.COMP[c]}</button>`).join('')}</div>
-    </section>
-
-    <section class="card">
-      <h2>Recordatorios</h2>
-      <p class="small muted">Si un tramo sigue abierto más de este tiempo, sale un aviso arriba en Hoy (lo cierras con la X). Solo se ve con la app abierta: el móvil no puede avisarte con la app cerrada.</p>
-      ${L.RECORDATORIOS.map((r) => {
-        const c = S.ajustes.recordatorios[r.id];
-        return `<div class="recrow"><div class="grow"><div class="t1">${esc(r.label)}</div><div class="small muted">abierto más de</div></div>
-        <input class="input mono" data-campo="recMin" data-k="${r.id}" value="${L.fmtHM(c.min)}" aria-label="${esc(r.label)}: tiempo" autocomplete="off">
-        <button class="toggle" data-a="recOn" data-k="${r.id}" aria-pressed="${c.on}">${c.on ? 'Activado' : 'Apagado'}</button></div>`;
-      }).join('')}
-    </section>
-
-    <section class="card">
-      <h2>Coche eléctrico</h2>
-      <p class="small muted">Apunta las cargas y lo que marca el cuentakilómetros para saber lo que te cuesta cada km según dónde cargas. Los km de trabajo salen de los gastos de Kilómetros de tus casos. Si lo apagas no se borra nada.</p>
-      <button class="btn${S.ajustes.coche.activo ? '' : ' primary'}" data-a="cocheActivar">${S.ajustes.coche.activo ? 'Apagar el coche eléctrico' : 'Activar el coche eléctrico'}</button>
-      ${S.ajustes.coche.activo ? `<label class="field"><span>Precio del kWh en casa <span class="opc">(opcional)</span></span><input class="mono" data-campo="precioCasa" inputmode="decimal" value="${numIn(S.ajustes.coche.precioCasa)}" placeholder="0,00" autocomplete="off"><span class="help">En €/kWh. Si lo pones, el coste de las cargas en casa se calcula solo con los kWh (lo puedes cambiar en cada carga).</span></label>
-      <label class="field"><span>Lo que te paga la empresa por km <span class="opc">(opcional)</span></span><input class="mono" data-campo="pagoKm" inputmode="decimal" value="${numIn(S.ajustes.coche.pagoKm)}" placeholder="0,00" autocomplete="off"><span class="help">En €/km. Para compararlo con lo que te cuesta.</span></label>` : ''}
-    </section>
-
-    <section class="card">
-      <h2>Copia de seguridad</h2>
-      <p class="small muted">Los datos y las fotos solo están en este móvil. Descarga una copia de vez en cuando: el archivo queda en Descargas y desde ahí puedes subirlo a Drive o enviártelo por correo.</p>
-      <p class="small">Última copia: <b>${S.ajustes.ultimaCopia ? L.fechaLarga(S.ajustes.ultimaCopia, true) : 'nunca'}</b></p>
-      <button class="btn primary" data-a="copiaDescargar">Descargar copia</button>
-      <label class="btn filebtn">Restaurar desde una copia<input type="file" accept="application/json,.json" data-campo="restaurar"></label>
-    </section>
+      <button class="btn primary" data-a="guardarSaldos">Guardar saldos</button>`)}
+    ${apartado('cero', 'Empezar de cero', 'Borrar todo lo apuntado', `
+      <p class="small muted">Borra las horas, los gastos con sus fotos, las dietas, los casos, los festivos y los saldos. Antes de borrar te deja elegir si quieres conservar algo y descarga una copia.</p>
+      <button class="btn danger" data-a="deCero">Empezar de cero…</button>`)}
     <p class="small muted" style="text-align:center">Control horario · versión ${VERSION}</p>
   </main>`;
+}
+
+/**
+ * Borrar todo lo apuntado. Por defecto no se conserva nada; se puede marcar qué se queda (casos y obras,
+ * lo que hay en las bolsas, festivos por venir, cargas del coche). Los ajustes no se tocan.
+ */
+async function empezarDeCero() {
+  const h = hoy();
+  const { prol, ext } = libros();
+  const nFotos = (await DB.fotoClaves()).length;
+  const nDietas = Object.values(S.dietas).reduce((s, v) => s + L.DIETAS.filter((d) => v[d.id]).length, 0);
+  const porVenir = S.festivos.filter((f) => f >= h);
+  const n = (x, uno, varios) => `${x} ${x === 1 ? uno : varios}`;
+  const cuentas = [[S.tramos.length, 'tramo de horas', 'tramos de horas'], [S.gastos.length, 'gasto', 'gastos'], [nDietas, 'dieta', 'dietas'], [nFotos, 'foto', 'fotos'], [S.cargas.length, 'carga del coche', 'cargas del coche']]
+    .filter(([x]) => x).map((x) => n(...x));
+  const conservar = [
+    S.avisos.length + S.obras.length && ['casos', 'Mis casos y obras', `${n(S.avisos.length, 'caso', 'casos')} y ${n(S.obras.length, 'obra', 'obras')}`],
+    (prol.saldo || ext.bolsa) && ['bolsas', 'Lo que me queda en las bolsas', `Prolongación ${L.fmtHM(prol.saldo)}${prol.lotes.length ? ` (lo primero caduca el ${L.fechaCorta(prol.lotes[0].caduca)})` : ''} · extra ${L.fmtHM(ext.bolsa)}`],
+    porVenir.length && ['festivos', 'Los festivos que vienen', porVenir.slice(0, 4).map((f) => L.fechaCorta(f)).join(', ') + (porVenir.length > 4 ? '…' : '')],
+    S.cargas.length && ['cargas', 'Las cargas del coche', n(S.cargas.length, 'carga', 'cargas')],
+  ].filter(Boolean);
+  const casilla = (k, l, d, on = false) => `<label class="casilla"><input type="checkbox" data-s="k-${k}" ${on ? 'checked' : ''}><span><b>${l}</b><span class="t2">${d}</span></span></label>`;
+  const panel = mostrarSheet(`${cabeceraSheet('Empezar de cero')}
+    <p style="margin:0">Se borra todo lo que tienes apuntado: ${cuentas.length ? cuentas.join(', ') + ', ' : ''}los casos, los festivos y los saldos.</p>
+    ${conservar.length ? `<div class="label-up">Marca lo que quieras conservar</div><div class="casillas">${conservar.map(([k, l, d]) => casilla(k, l, d)).join('')}</div>` : ''}
+    <p class="small muted" style="margin:0">Tus ajustes (recordatorios, compensación y precios del coche) se quedan como están.</p>
+    <div class="casillas">${casilla('copia', 'Descargar antes una copia', 'Con ella puedes recuperarlo todo si te arrepientes', true)}</div>`, null,
+  '<button class="btn" data-s="cancelar">Cancelar</button><button class="btn danger" data-s="borrar">Borrar todo</button>');
+  const q = (s) => panel.querySelector(`[data-s="${s}"]`);
+  const marcado = (k) => !!q('k-' + k)?.checked;
+  let confirmado = false;
+  const pedirOtraVez = () => { confirmado = false; q('err').textContent = ''; q('borrar').textContent = 'Borrar todo'; };
+  panel.addEventListener('change', pedirOtraVez);
+  panel.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-s]');
+    if (!b || b.tagName === 'INPUT') return;
+    if (b.dataset.s === 'x' || b.dataset.s === 'cancelar') return cancelarSheet();
+    if (b.dataset.s !== 'borrar' || b.disabled) return;
+    if (!confirmado) {
+      confirmado = true;
+      q('borrar').textContent = 'Sí, borrar';
+      q('err').textContent = marcado('copia') ? 'Se descargará la copia y se borrará. Pulsa otra vez para confirmarlo.' : 'Sin copia no se podrá recuperar. Pulsa otra vez para confirmarlo.';
+      return;
+    }
+    b.disabled = true;
+    if (marcado('copia')) {
+      try { await hacerCopia(); } catch (err) {
+        b.disabled = false;
+        pedirOtraVez();
+        q('err').textContent = `No se ha borrado nada: la copia ha fallado (${err.message}).`;
+        return;
+      }
+    }
+    const nuevo = estadoVacio();
+    nuevo.ajustes = { ...S.ajustes, recCerrados: [], usoAvisos: marcado('casos') ? S.ajustes.usoAvisos : {} };
+    if (marcado('casos')) { nuevo.avisos = S.avisos; nuevo.obras = S.obras; }
+    if (marcado('festivos')) nuevo.festivos = porVenir;
+    if (marcado('cargas')) nuevo.cargas = S.cargas;
+    nuevo.inicial = L.saldosDeArranque(h, marcado('bolsas') ? { prol, ext } : null);
+    S = nuevo;
+    completarEstado();
+    await guardar();
+    await DB.fotosVaciar();
+    urls.clear();
+    Object.assign(R, { modo: 'semana', ref: null, vista: 'dia' });
+    Object.assign(CO, { modo: 'mes', ref: null });
+    Object.assign(CS, { filtro: 'activos', q: '' });
+    await cerrarSheet();
+    ir('#/hoy', { pestana: true });
+    toast('Listo: empiezas de cero');
+  });
 }
 
 function guardarSaldos() {
@@ -1802,7 +2025,7 @@ function vCoche() {
   const conf = S.ajustes.coche;
   if (!conf.activo) {
     return `${top({ titulo: 'Coche eléctrico', atras: true })}
-    <main class="content"><section class="card"><p>La parte del coche eléctrico está apagada.</p><a class="btn" href="#/ajustes">Activarla en Ajustes</a></section></main>`;
+    <main class="content"><section class="card"><p>La parte del coche eléctrico está apagada.</p><a class="btn" href="#/ajustes/coche">Activarla en Ajustes</a></section></main>`;
   }
   const ref = CO.ref || hoy();
   const mes = ref.slice(0, 7);
@@ -1821,7 +2044,7 @@ function vCoche() {
 
   let empresa;
   if (conf.pagoKm == null) {
-    empresa = '<div class="note">Si pones en Ajustes lo que te paga la empresa por km, aquí lo verás comparado con lo que te cuesta. <a href="#/ajustes">Ir a Ajustes</a></div>';
+    empresa = '<div class="note">Si pones en Ajustes lo que te paga la empresa por km, aquí lo verás comparado con lo que te cuesta. <a href="#/ajustes/coche">Ir a Ajustes</a></div>';
   } else {
     empresa = `<section class="card">
       <h2>Lo que te paga la empresa</h2>
@@ -1899,8 +2122,7 @@ function editarCarga(id) {
     </div>
     <span class="help-l" data-s="precio"></span>
     <label class="field">Cuentakilómetros del coche<input class="mono" data-s="odo" inputmode="numeric" value="${tmp.odo ?? ''}" placeholder="Km que marca el coche" autocomplete="off"><span class="help" data-s="odoInfo"></span></label>
-    <label class="field"><span>Nota <span class="opc">(opcional)</span></span><input data-s="nota" value="${esc(tmp.nota)}" autocomplete="off"></label>
-    <p class="field" style="margin:0"><span class="err" data-s="err"></span></p>`, null,
+    <label class="field"><span>Nota <span class="opc">(opcional)</span></span><input data-s="nota" value="${esc(tmp.nota)}" autocomplete="off"></label>`, null,
   `${c0 ? '<button class="btn danger" data-s="del">Eliminar</button>' : '<button class="btn" data-s="cancelar">Cancelar</button>'}<button class="btn primary" data-s="ok">Guardar</button>`);
   const q = (k) => panel.querySelector(`[data-s="${k}"]`);
   const err = (m) => { q('err').textContent = m; };
@@ -2227,6 +2449,17 @@ document.addEventListener('click', (e) => {
     ir(a.getAttribute('href'), { pestana: !!a.closest('nav.tabs') });
   }
 });
+// En el ordenador el calendario solo se abre desde su icono; en el móvil se abre al tocar
+document.addEventListener('click', (e) => {
+  if (e.target.matches?.('.fechabtn input') && matchMedia('(pointer: fine)').matches) {
+    try { e.target.showPicker(); } catch { /* el navegador no lo permite */ }
+  }
+});
+// Recuerda qué apartados de Ajustes están abiertos cuando la pantalla se vuelve a pintar
+document.addEventListener('toggle', (e) => {
+  const id = e.target.dataset?.aj;
+  if (id) AJ[e.target.open ? 'add' : 'delete'](id);
+}, true);
 document.addEventListener('input', (e) => {
   if (e.target.id === 'casosQ') {
     CS.q = e.target.value;
@@ -2258,6 +2491,10 @@ document.addEventListener('change', (e) => {
     el.value = L.fmtHM(m);
     guardar();
     toast('Guardado');
+  }
+  if (el.dataset.campo === 'irDia') {
+    if (el.value) ir(el.dataset.base + el.value);
+    return;
   }
   if (el.dataset.campo === 'comentarioDia') {
     dia(el.dataset.f).comentario = el.value;
@@ -2296,11 +2533,13 @@ async function iniciar() {
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     try {
       const reg = await navigator.serviceWorker.register('./sw.js');
+      const avisarVersion = (w) => toast('Hay una versión nueva de la app', { label: 'Actualizar', fn: () => w.postMessage('activar') });
+      if (reg.waiting && navigator.serviceWorker.controller) avisarVersion(reg.waiting); // se quedó pendiente otro día
       reg.addEventListener('updatefound', () => {
         const w = reg.installing;
         w?.addEventListener('statechange', () => {
           if (w.state === 'installed' && navigator.serviceWorker.controller) {
-            toast('Hay una versión nueva de la app', { label: 'Actualizar', fn: () => w.postMessage('activar') });
+            avisarVersion(w);
           }
         });
       });

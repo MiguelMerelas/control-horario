@@ -244,10 +244,40 @@ export function avisosDia(tramos, segs, { laborable, verano }) {
   if (tot.trabajoOrd > ORD_MAX_DIA) out.push('Más de 12 h de jornada ordinaria en el día.');
   if (tot.prol > PROL_MAX_DIA) out.push('Más de 2 h de prolongación en el día.');
   if (!laborable && tot.prol > 0) out.push('Prolongación en fin de semana o festivo: normalmente sería extra.');
-  if (laborable && !verano && tot.computable > 360 && tot.comida < 30) {
+  // Las vacaciones no cuentan para la pausa de comida: solo obliga lo que se hace ese día
+  if (laborable && !verano && tot.computable - tot.porTipo.vacaciones > 360 && tot.comida < 30) {
     out.push('Sin pausa de comida de al menos 30 min (obligatoria en invierno).');
   }
   return out;
+}
+
+// ---------- Vacaciones por días enteros ----------
+
+export const INICIO_VACACIONES = 480; // 08:00, como «Poner jornada completa»
+
+/** ¿Todo lo apuntado ese día son vacaciones? */
+export const esDiaVacaciones = (tramos) => tramos.length > 0 && tramos.every((t) => t.tipo === 'vacaciones');
+
+/**
+ * Qué días se marcarían de vacaciones entre dos fechas (ambas incluidas). Cada día lleva las horas
+ * de su jornada. No se tocan los fines de semana, los festivos ni los días que ya tienen algo apuntado.
+ * jornadaDe(f) → minutos; tramosDe(f) → tramos de ese día.
+ * Devuelve { dias: [{fecha, min}], saltados: [{fecha, motivo}], total }.
+ */
+export function planVacaciones(desde, hasta, { festivos, jornadaDe, tramosDe }) {
+  const r = { dias: [], saltados: [], total: 0 };
+  for (let f = desde; f <= hasta; f = addDias(f, 1)) {
+    const ts = tramosDe(f);
+    const min = jornadaDe(f);
+    let motivo = null;
+    if (ts.length) motivo = esDiaVacaciones(ts) ? 'vacaciones' : 'horas';
+    else if (festivos.has(f)) motivo = 'festivo';
+    else if (diaSemana(f) > 5) motivo = 'finde';
+    else if (!(min > 0)) motivo = 'sinjornada';
+    if (motivo) r.saltados.push({ fecha: f, motivo });
+    else { r.dias.push({ fecha: f, min }); r.total += min; }
+  }
+  return r;
 }
 
 /** Huecos sin fichar entre el primer y el último tramo del día: [{ini, fin}] */
@@ -405,6 +435,32 @@ export function libroExtras(inicial, extras, libranzas, hoy) {
     hechasAnio: porComp.cobro + porComp.parcial + porComp.total,
     generadas, libradas,
     bolsa: (inicial?.bolsa || 0) + generadas - libradas,
+  };
+}
+
+// ---------- Empezar de cero ----------
+
+/**
+ * Saldos de partida después de borrar todo.
+ * - Sin `libros`: todo a cero desde el 31 de diciembre anterior, para que cuente cualquier día de este año.
+ * - Con `libros` ({ prol, ext } calculados a fecha `hoy`): se arrastra lo que queda en las bolsas y lo que
+ *   ya cuenta para los límites del año, a fecha de ayer (lo que se fiche desde hoy se suma encima).
+ */
+export function saldosDeArranque(hoy, libros = null) {
+  const cero = { fecha: `${Number(hoy.slice(0, 4)) - 1}-12-31`, prolLotes: [], prolNetoAnual: 0, extrasCobro: 0, extrasParcial: 0, extrasTotal: 0, bolsaExtra: 0 };
+  if (!libros) return cero;
+  const { prol, ext } = libros;
+  const fecha = addDias(hoy, -1);
+  const mismoAnio = fecha.slice(0, 4) === hoy.slice(0, 4);
+  const lotes = prol.lotes.map((l) => ({ mes: l.mes, min: l.min }));
+  if (prol.deuda > 0) lotes.push({ mes: fecha.slice(0, 7), min: -prol.deuda });
+  return {
+    fecha, prolLotes: lotes,
+    prolNetoAnual: mismoAnio ? prol.netoAnual : 0,
+    extrasCobro: mismoAnio ? ext.porComp.cobro : 0,
+    extrasParcial: mismoAnio ? ext.porComp.parcial : 0,
+    extrasTotal: mismoAnio ? ext.porComp.total : 0,
+    bolsaExtra: ext.bolsa,
   };
 }
 
